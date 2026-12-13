@@ -33,7 +33,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("PhantomStatisticalServer")
 
-app = FastAPI(title="PHANTOM ELITE Platform & Farm Engine", version="123.4")
+app = FastAPI(title="PHANTOM ELITE Platform & Farm Engine", version="123.3")
 
 # Use explicit origins in production via PHANTOM_CORS_ORIGINS (comma-separated).
 # The app authenticates with bearer-style headers, so cross-origin cookies are not needed.
@@ -83,8 +83,8 @@ def _storage_path(env_name: str, default_name: str) -> str:
 
 
 STATE_FILE_PATH = _storage_path("PHANTOM_STATE_FILE", "phantom_server_state.json")
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://sdcyxurdomvgajtafrjn.supabase.co")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "sb_publishable_OxyjnNeEhj3G1MpmgnznIg_I1Hm69p1")
 ADMIN_SECRET = os.environ.get("PHANTOM_ADMIN_PASS", "").strip()
 LEARNING_FILE_PATH = _storage_path("PHANTOM_LEARNING_FILE", "phantom_learning.json")
 # Durable learning storage: use a server-only Supabase secret when configured.
@@ -1536,32 +1536,25 @@ def health_check():
     state = lifecycle.evaluate_lifecycle_state(is_incoming_prediction=False)
     reseller_db_check = "not_configured"
     platform_db_check = "not_configured"
-    learning_db_check = "not_configured"
-    supabase_ready = bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
-    if supabase_ready:
+    if SUPABASE_SERVICE_ROLE_KEY:
         db_status, db_rows = _learning_db_request(f"{RESELLER_TABLE}?select=id&limit=1")
         reseller_db_check = "connected" if db_status == 200 and isinstance(db_rows, list) else f"error_{db_status}"
         platform_status, platform_rows = _learning_db_request(f"{PLATFORM_TABLE}?select=id&limit=1")
         platform_db_check = "connected" if platform_status == 200 and isinstance(platform_rows, list) else f"error_{platform_status}"
-        learning_status, learning_rows = _learning_db_request(f"{LEARNING_TABLE}?select=id&limit=1")
-        learning_db_check = "connected" if learning_status == 200 and isinstance(learning_rows, list) else f"error_{learning_status}"
     return {
         "ok": True,
         "service": "PHANTOM ELITE Platform & Farm Engine",
-        "version": "123.4",
+        "version": "122.0",
         "lifecycle": state,
         "storage": {
             "mode": "supabase_reseller_state" if SUPABASE_SERVICE_ROLE_KEY else ("railway_volume" if os.path.ismount("/data") else "local_ephemeral"),
             "data_mount_detected": os.path.ismount("/data"),
-            "reseller_durable_storage_configured": supabase_ready,
+            "reseller_durable_storage_configured": bool(SUPABASE_SERVICE_ROLE_KEY),
             "reseller_database_connection": reseller_db_check,
             "reseller_table": RESELLER_TABLE if SUPABASE_SERVICE_ROLE_KEY else None,
             "platform_table": PLATFORM_TABLE if SUPABASE_SERVICE_ROLE_KEY else None,
             "platform_database_connection": platform_db_check,
-            "learning_database_connection": learning_db_check,
-            "learning_table": LEARNING_TABLE if supabase_ready else None,
-            "supabase_url_configured": bool(SUPABASE_URL),
-            "platform_durable_storage_configured": supabase_ready,
+            "platform_durable_storage_configured": bool(SUPABASE_SERVICE_ROLE_KEY),
             "state_path": STATE_FILE_PATH,
             "reseller_path": RESELLER_STATE_FILE,
             "learning_path": LEARNING_FILE_PATH,
@@ -2571,7 +2564,7 @@ def _platform_audit(actor: Dict[str, Any], action: str, target: str = "", detail
 
 @app.get("/api/platform/release")
 def platform_release_info():
-    return {"app": "PHANTOM ELITE", "release": "v186", "prediction_engine": "FARM_WHEEL_EXCLUSION", "round_seconds": 29, "free_exclusions": 3, "vip_exclusions": 4, "retired_engines": ["DRAGON_TIGER", "POKER"], "auth_system": "platform_state"}
+    return {"app": "PHANTOM ELITE", "release": "v187", "prediction_engine": "FARM_WHEEL_EXCLUSION", "round_seconds": 29, "free_exclusions": 3, "vip_exclusions": 4, "retired_engines": ["DRAGON_TIGER", "POKER"], "auth_system": "platform_state"}
 
 
 @app.post("/api/platform/auth/signup")
@@ -2964,7 +2957,7 @@ def platform_owner_sound_file():
 
 @app.get("/api/platform/health")
 def platform_health():
-    return {"ok": True, "service": "PHANTOM ELITE", "release": "v186", "catalog": True, "owner_sound_fallback": os.path.isfile(PLATFORM_OWNER_SOUND_FILE)}
+    return {"ok": True, "service": "PHANTOM ELITE", "release": "v187", "catalog": True, "owner_sound_fallback": os.path.isfile(PLATFORM_OWNER_SOUND_FILE)}
 
 
 @app.get("/api/platform/apps")
@@ -4041,7 +4034,7 @@ def platform_prediction_history(limit: int = 50, authorization: Optional[str] = 
 @app.get("/")
 def root():
     return {
-        "status": "PHANTOM ELITE Platform & Farm Engine v123.4 Online",
+        "status": "PHANTOM ELITE Platform & Farm Engine v122.0 Online",
         "endpoints": [
             "/api/platform/auth/signup", "/api/platform/auth/login", "/api/platform/me",
             "/api/platform/apps", "/api/platform/moments", "/api/platform/messages",
