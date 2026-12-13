@@ -2519,6 +2519,36 @@ def _platform_password_hash(password: str, salt: Optional[str] = None) -> Tuple[
     return salt, digest
 
 
+def _platform_apply_configured_owner(user: Dict[str, Any]) -> bool:
+    """Enforce the server-configured owner identity for the matching account.
+
+    This is deliberately server-side: client-supplied role fields are never trusted.
+    Returns True only when persistent platform state needs saving.
+    """
+    configured_owner = os.environ.get("PHANTOM_OWNER_USERNAME", "").strip().casefold()
+    username = str(user.get("username", "")).strip().casefold()
+    if not configured_owner or username != configured_owner:
+        return False
+    changed = str(user.get("role", "")).upper() != "OWNER"
+    user["role"] = "OWNER"
+    badges = user.setdefault("badges", [])
+    if not isinstance(badges, list):
+        badges = user["badges"] = []
+        changed = True
+    if not any(isinstance(b, dict) and str(b.get("name", "")).casefold() == "app owner" for b in badges):
+        badges.append({"name": "App Owner", "rarity": "legendary"})
+        changed = True
+    user["verified"] = True
+    featured = platform_state.setdefault("featured_user_ids", [])
+    if featured != [user.get("id")]:
+        platform_state["featured_user_ids"] = [user.get("id")]
+        changed = True
+    # The helper is defined later in the module; requests run after module initialization.
+    if _platform_seed_owner_sound(user):
+        changed = True
+    return changed
+
+
 def _platform_find_session(authorization: Optional[str]) -> Dict[str, Any]:
     token = (authorization or "").strip()
     if token.lower().startswith("bearer "):
@@ -2534,7 +2564,10 @@ def _platform_find_session(authorization: Optional[str]) -> Dict[str, Any]:
         user = platform_state.get("users", {}).get(session.get("user_key"))
         if not user or user.get("banned"):
             raise HTTPException(status_code=403, detail="الحساب غير متاح أو موقوف.")
+        owner_changed = _platform_apply_configured_owner(user)
         user["last_active"] = _platform_now()
+        if owner_changed:
+            _platform_save_state()
         return user
 
 
@@ -2594,6 +2627,7 @@ def platform_signup(payload: Dict[str, Any]):
                 "vip": {"active": False, "plan_days": 0, "started_at": None, "expires_at": None},
                 "created_at": _platform_now(), "last_active": _platform_now(), "banned": False, "blocked_users": []}
         platform_state["users"][key] = user
+        _platform_apply_configured_owner(user)
         _platform_seed_owner_sound(user)
         token = secrets.token_urlsafe(40)
         platform_state.setdefault("sessions", {})[hashlib.sha256(token.encode()).hexdigest()] = {"user_key": key, "expires": time.time() + 7 * 86400, "created_at": _platform_now()}
@@ -2623,15 +2657,7 @@ def platform_login(payload: Dict[str, Any]):
             user["display_id"] = str(numeric)
         # Promote only the exact server-configured owner username after password verification.
         # Never accept a client-supplied role or owner flag.
-        configured_owner = os.environ.get("PHANTOM_OWNER_USERNAME", "").strip().casefold()
-        if configured_owner and key == configured_owner:
-            if user.get("role") != "OWNER":
-                user["role"] = "OWNER"
-            badges = user.setdefault("badges", [])
-            if not any(str(b.get("name", "")).casefold() == "app owner" for b in badges if isinstance(b, dict)):
-                badges.append({"name": "App Owner", "rarity": "legendary"})
-            # The configured owner is the sole pinned/featured account.
-            platform_state["featured_user_ids"] = [user.get("id")]
+        _platform_apply_configured_owner(user)
         _platform_seed_owner_sound(user)
         token = secrets.token_urlsafe(40)
         platform_state.setdefault("sessions", {})[hashlib.sha256(token.encode()).hexdigest()] = {"user_key": key, "expires": time.time() + 7 * 86400, "created_at": _platform_now()}
