@@ -2589,6 +2589,23 @@ def _platform_require_admin(authorization: Optional[str], allow_moderator: bool 
     return user
 
 
+def _platform_require_owner(authorization: Optional[str]) -> Dict[str, Any]:
+    """Only the platform OWNER may add, edit, disable, enable, or delete app catalog entries."""
+    token = (authorization or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if token:
+        try:
+            _require_admin(token)
+            return {"id": "SERVER-OWNER", "username": "PHANTOM OWNER", "role": "OWNER"}
+        except HTTPException:
+            pass
+    user = _platform_find_session(authorization)
+    if str(user.get("role", "")).upper() != "OWNER":
+        raise HTTPException(status_code=403, detail="إدارة التطبيقات حصرية لمالك المنصة فقط.")
+    return user
+
+
 def _platform_audit(actor: Dict[str, Any], action: str, target: str = "", detail: str = "") -> None:
     platform_state.setdefault("audit", []).append({"id": secrets.token_hex(8), "actor_id": actor.get("id"),
         "actor_username": actor.get("username"), "action": action, "target": target, "detail": detail[:500], "at": _platform_now()})
@@ -2597,7 +2614,7 @@ def _platform_audit(actor: Dict[str, Any], action: str, target: str = "", detail
 
 @app.get("/api/platform/release")
 def platform_release_info():
-    return {"app": "PHANTOM ELITE", "release": "v187", "prediction_engine": "FARM_WHEEL_EXCLUSION", "round_seconds": 29, "free_exclusions": 3, "vip_exclusions": 4, "retired_engines": ["DRAGON_TIGER", "POKER"], "auth_system": "platform_state"}
+    return {"app": "PHANTOM ELITE", "release": "v200", "prediction_engine": "FARM_WHEEL_EXCLUSION", "round_seconds": 29, "free_exclusions": 3, "vip_exclusions": 4, "retired_engines": ["DRAGON_TIGER", "POKER"], "auth_system": "platform_state"}
 
 
 @app.post("/api/platform/auth/signup")
@@ -2983,13 +3000,18 @@ def platform_owner_sound_file():
 
 @app.get("/api/platform/health")
 def platform_health():
-    return {"ok": True, "service": "PHANTOM ELITE", "release": "v187", "catalog": True, "owner_sound_fallback": os.path.isfile(PLATFORM_OWNER_SOUND_FILE)}
+    return {"ok": True, "service": "PHANTOM ELITE", "release": "v194", "catalog": True, "owner_sound_fallback": os.path.isfile(PLATFORM_OWNER_SOUND_FILE)}
 
 
 @app.get("/api/platform/apps")
 def platform_apps(authorization: Optional[str] = Header(default=None)):
     # Public catalog: do not fail the whole home screen when a stale session token is present.
-    apps = [a for a in platform_state.get("apps", []) if str(a.get("id", "")).casefold() == "hifami" or re.search(r"hi\s*fami|hifami|هاي\s*فامي", str(a.get("name", "")), re.I) or a.get("created_by_admin") is True]
+    all_apps = [a for a in platform_state.get("apps", []) if isinstance(a, dict)]
+    for app_item in all_apps:
+        app_item.setdefault("history_enabled", True)
+        app_item.setdefault("history_components", {"slots": True, "timeline": True, "counter": True, "undo": True})
+    has_hifami = any(str(a.get("id", "")).casefold() == "hifami" or re.search(r"hi\\s*fami|hifami|هاي\\s*فامي", str(a.get("name", "")), re.I) for a in all_apps)
+    apps = [a for a in all_apps if (str(a.get("id", "")).casefold() == "hifami" or re.search(r"hi\\s*fami|hifami|هاي\\s*فامي", str(a.get("name", "")), re.I) or a.get("created_by_admin") is True) and a.get("active", True) is not False]
     if not any(str(a.get("id", "")).casefold() == "hifami" or re.search(r"hi\s*fami|hifami|هاي\s*فامي", str(a.get("name", "")), re.I) for a in apps):
         apps.insert(0, {"id": "hifami", "name": "Hi Fami", "active": True, "engine": "FARM", "icon_url": "https://i.ibb.co/tM16LHRK/screen-0.png", "game_image_url": "https://i.ibb.co/DDcmqY3V/1792720152278.jpg"})
     else:
@@ -3000,7 +3022,7 @@ def platform_apps(authorization: Optional[str] = Header(default=None)):
     for app in apps:
         if isinstance(app, dict):
             app.setdefault("round_seconds", 29)
-    return {"ok": True, "apps": apps, "engine": "FARM"}
+    return {"ok": True, "apps": apps, "engine": "FARM", "catalog_managed": True}
 
 
 @app.get("/api/platform/moments")
@@ -3409,13 +3431,63 @@ def platform_vip_request(payload: Dict[str, Any], request: Request, authorizatio
     return {"ok": True, "message": "تم تسجيل طلب الاشتراك للمراجعة اليدوية. لم يتم تفعيل VIP أو تأكيد الدفع تلقائيًا."}
 
 
+@app.get("/api/platform/admin/audit")
+def platform_admin_audit(q: str = "", action: str = "", limit: int = 30, offset: int = 0,
+                         authorization: Optional[str] = Header(default=None)):
+    """Search and page through platform audit events; read-only and admin-only."""
+    _platform_require_admin(authorization)
+    try:
+        page_size = max(1, min(100, int(limit)))
+        page_offset = max(0, min(1000000, int(offset)))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="قيم التصفح غير صحيحة.")
+    needle = str(q or "").strip().casefold()[:120]
+    action_filter = str(action or "").strip().upper()[:80]
+    source = platform_state.get("audit", [])
+    rows = []
+    for event in reversed(source if isinstance(source, list) else []):
+        if not isinstance(event, dict):
+            continue
+        if action_filter and str(event.get("action", "")).upper() != action_filter:
+            continue
+        if needle:
+            haystack = " ".join(str(event.get(k, "")) for k in ("action", "actor_username", "actor_id", "target", "detail", "at")).casefold()
+            if needle not in haystack:
+                continue
+        rows.append(event)
+    return {"ok": True, "events": rows[page_offset:page_offset + page_size],
+            "total": len(rows), "limit": page_size, "offset": page_offset,
+            "has_more": page_offset + page_size < len(rows)}
+
+
 @app.get("/api/platform/admin/summary")
 def platform_admin_summary(authorization: Optional[str] = Header(default=None)):
     actor = _platform_require_admin(authorization, allow_moderator=True)
     users = list(platform_state.get("users", {}).values())
+    now = datetime.now(timezone.utc)
     active_vip = sum(1 for u in users if _platform_user_public(u).get("vip", {}).get("active"))
-    return {"ok": True, "total_users": len(users), "vip_users": active_vip, "moments": len(platform_state.get("moments", [])),
-            "messages": len(platform_state.get("messages", [])), "pending_vip": sum(1 for r in platform_state.get("vip_requests", []) if r.get("status") == "pending"),
+    active_users = 0
+    banned_users = 0
+    for user_item in users:
+        if user_item.get("banned"):
+            banned_users += 1
+        last_seen = user_item.get("last_active") or user_item.get("last_seen")
+        if last_seen:
+            try:
+                seen = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
+                if seen.tzinfo is None:
+                    seen = seen.replace(tzinfo=timezone.utc)
+                if (now - seen).total_seconds() <= 86400:
+                    active_users += 1
+            except Exception:
+                pass
+    app_rows = [a for a in platform_state.get("apps", []) if isinstance(a, dict)]
+    pending_vip = sum(1 for r in platform_state.get("vip_requests", []) if r.get("status") == "pending")
+    return {"ok": True, "total_users": len(users), "vip_users": active_vip, "active_users_24h": active_users,
+            "banned_users": banned_users, "active_apps": sum(1 for a in app_rows if a.get("active", True)),
+            "total_apps": len(app_rows), "moments": len(platform_state.get("moments", [])),
+            "messages": len(platform_state.get("messages", [])), "pending_vip": pending_vip,
+            "audit_count": len(platform_state.get("audit", [])),
             "audit": list(reversed(platform_state.get("audit", [])[-100:])), "role": actor.get("role"), "storage": "supabase" if SUPABASE_SERVICE_ROLE_KEY else "local_file"}
 
 
@@ -3787,6 +3859,53 @@ def _platform_startup_owner_sound() -> None:
 _platform_startup_owner_sound()
 
 
+@app.get("/api/platform/admin/vip-overview")
+def platform_admin_vip_overview(authorization: Optional[str] = Header(default=None)):
+    """Read-only VIP dashboard summary derived from persisted platform records."""
+    _platform_require_admin(authorization)
+    now = datetime.now(timezone.utc)
+    users = list(platform_state.get("users", {}).values())
+    counts = {"vip1": 0, "vip2": 0, "vip3": 0}
+    active = expired = expiring_7d = 0
+    rows = []
+    for user in users:
+        vip = user.get("vip") if isinstance(user.get("vip"), dict) else {}
+        if not vip:
+            continue
+        try:
+            expiry = datetime.fromisoformat(str(vip.get("expires_at", "")).replace("Z", "+00:00"))
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+        except Exception:
+            expiry = None
+        tier = str(vip.get("tier") or vip.get("plan") or "").lower()
+        if not tier:
+            try:
+                tier = "vip" + str(_platform_vip_tier(user))
+            except Exception:
+                tier = ""
+        is_active = bool(vip.get("active")) and expiry is not None and expiry > now
+        if is_active:
+            active += 1
+            if tier in counts: counts[tier] += 1
+            if expiry <= now + timedelta(days=7): expiring_7d += 1
+        elif vip.get("active") and expiry is not None and expiry <= now:
+            expired += 1
+        if is_active and expiry is not None:
+            rows.append({"user_id": user.get("id"), "username": user.get("username"), "tier": tier,
+                         "expires_at": expiry.isoformat().replace("+00:00", "Z")})
+    requests = list(platform_state.get("vip_requests", []))
+    pending = sum(1 for r in requests if str(r.get("status", "pending")).lower() in {"pending", ""})
+    approved = sum(1 for r in requests if str(r.get("status", "")).lower() == "approved")
+    rejected = sum(1 for r in requests if str(r.get("status", "")).lower() == "rejected")
+    rows.sort(key=lambda r: r.get("expires_at") or "")
+    return {"ok": True, "generated_at": now.isoformat().replace("+00:00", "Z"),
+            "total_users": len(users), "active_vip": active, "expired_vip": expired,
+            "expiring_within_7_days": expiring_7d, "tiers": counts,
+            "requests": {"pending": pending, "approved": approved, "rejected": rejected, "total": len(requests)},
+            "upcoming_expirations": rows[:20]}
+
+
 @app.get("/api/platform/admin/vip-requests")
 def platform_admin_vip_requests(authorization: Optional[str] = Header(default=None)):
     _platform_require_admin(authorization)
@@ -3857,9 +3976,20 @@ def platform_admin_delete_moment(moment_id: str, authorization: Optional[str] = 
     return {"ok": True}
 
 
+@app.get("/api/platform/admin/apps")
+def platform_admin_list_apps(authorization: Optional[str] = Header(default=None)):
+    _platform_require_admin(authorization)
+    with _platform_lock:
+        rows = [dict(a) for a in platform_state.get("apps", []) if isinstance(a, dict)]
+        for row in rows:
+            row.setdefault("history_enabled", True)
+            row.setdefault("history_components", {"slots": True, "timeline": True, "counter": True, "undo": True})
+        return {"ok": True, "apps": rows}
+
+
 @app.post("/api/platform/admin/apps")
 def platform_admin_add_app(payload: Dict[str, Any], authorization: Optional[str] = Header(default=None)):
-    actor = _platform_require_admin(authorization)
+    actor = _platform_require_owner(authorization)
     name = str(payload.get("name", "")).strip()
     app_id = re.sub(r"[^a-z0-9_-]+", "", str(payload.get("id", name.casefold().replace(" ", "-"))).casefold())[:40]
     if len(app_id) < 2: app_id = "app-" + secrets.token_hex(4)
@@ -3873,7 +4003,12 @@ def platform_admin_add_app(payload: Dict[str, Any], authorization: Optional[str]
         game_image_url = str(payload.get("game_image_url", "")).strip()
         if game_image_url and (len(game_image_url) > 500 or not game_image_url.startswith("https://")):
             raise HTTPException(status_code=400, detail="رابط صورة المزرعة يجب أن يكون HTTPS وبطول لا يتجاوز 500 حرف.")
-        item = {"id": app_id, "name": name, "active": True, "engine": "FARM", "icon_url": icon_url, "game_image_url": game_image_url, "round_seconds": 29, "created_by_admin": True}
+        description = str(payload.get("description", "")).strip()
+        launch_url = str(payload.get("launch_url", "")).strip()
+        if len(description) > 500: raise HTTPException(status_code=400, detail="الوصف يجب ألا يتجاوز 500 حرف.")
+        if launch_url and (len(launch_url) > 1000 or not launch_url.startswith("https://")):
+            raise HTTPException(status_code=400, detail="رابط التطبيق يجب أن يبدأ بـ HTTPS وبطول لا يتجاوز 1000 حرف.")
+        item = {"id": app_id, "name": name, "description": description, "launch_url": launch_url, "active": True, "engine": "FARM", "icon_url": icon_url, "game_image_url": game_image_url, "round_seconds": 29, "created_by_admin": True, "history_enabled": True, "history_components": {"slots": True, "timeline": True, "counter": True, "undo": True}}
         platform_state.setdefault("apps", []).append(item)
         _platform_audit(actor, "APP_ADD", app_id, name)
         _platform_save_state()
@@ -3882,10 +4017,25 @@ def platform_admin_add_app(payload: Dict[str, Any], authorization: Optional[str]
 
 @app.patch("/api/platform/admin/apps/{app_id}")
 def platform_admin_app_update(app_id: str, payload: Dict[str, Any], authorization: Optional[str] = Header(default=None)):
-    actor = _platform_require_admin(authorization)
+    actor = _platform_require_owner(authorization)
     with _platform_lock:
         app_item = next((a for a in platform_state.get("apps", []) if a.get("id") == app_id), None)
         if not app_item: raise HTTPException(status_code=404, detail="التطبيق غير موجود.")
+        if "name" in payload:
+            name = str(payload.get("name", "")).strip()
+            if len(name) < 2 or len(name) > 60: raise HTTPException(status_code=400, detail="اسم التطبيق غير صالح.")
+            if any(a is not app_item and str(a.get("name", "")).casefold() == name.casefold() for a in platform_state.get("apps", [])):
+                raise HTTPException(status_code=409, detail="اسم التطبيق مستخدم بالفعل.")
+            app_item["name"] = name
+        if "description" in payload:
+            description = str(payload.get("description", "")).strip()
+            if len(description) > 500: raise HTTPException(status_code=400, detail="الوصف يجب ألا يتجاوز 500 حرف.")
+            app_item["description"] = description
+        if "launch_url" in payload:
+            launch_url = str(payload.get("launch_url", "")).strip()
+            if launch_url and (len(launch_url) > 1000 or not launch_url.startswith("https://")):
+                raise HTTPException(status_code=400, detail="رابط التطبيق يجب أن يبدأ بـ HTTPS وبطول لا يتجاوز 1000 حرف.")
+            app_item["launch_url"] = launch_url
         if "active" in payload: app_item["active"] = bool(payload["active"])
         if "icon_url" in payload:
             icon_url = str(payload.get("icon_url", "")).strip()
@@ -3910,6 +4060,20 @@ def platform_admin_app_update(app_id: str, payload: Dict[str, Any], authorizatio
             app_item["round_seconds"] = round_seconds
         else:
             app_item.setdefault("round_seconds", 29)
+        if "history_enabled" in payload:
+            if not isinstance(payload["history_enabled"], bool):
+                raise HTTPException(status_code=400, detail="حالة History يجب أن تكون true أو false.")
+            app_item["history_enabled"] = payload["history_enabled"]
+        if "history_components" in payload:
+            components = payload["history_components"]
+            allowed_components = {"slots", "timeline", "counter", "undo"}
+            if not isinstance(components, dict) or set(components) - allowed_components or any(not isinstance(v, bool) for v in components.values()):
+                raise HTTPException(status_code=400, detail="إعدادات مكونات History غير صالحة.")
+            current = app_item.get("history_components", {"slots": True, "timeline": True, "counter": True, "undo": True})
+            if not isinstance(current, dict): current = {}
+            current.update(components)
+            for key in allowed_components: current.setdefault(key, True)
+            app_item["history_components"] = current
         # All supported integrations are deliberately constrained to the Farm engine.
         app_item["engine"] = "FARM"
         _platform_audit(actor, "APP_UPDATE", app_id, json.dumps(payload, ensure_ascii=False))
@@ -3920,7 +4084,7 @@ def platform_admin_app_update(app_id: str, payload: Dict[str, Any], authorizatio
 @app.delete("/api/platform/admin/apps/{app_id}")
 def platform_admin_delete_app(app_id: str, authorization: Optional[str] = Header(default=None)):
     """Delete only admin-created app entries; preserve the built-in Hi Fami integration."""
-    actor = _platform_require_admin(authorization)
+    actor = _platform_require_owner(authorization)
     with _platform_lock:
         apps = platform_state.get("apps", [])
         target = next((a for a in apps if str(a.get("id", "")) == str(app_id)), None)
